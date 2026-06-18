@@ -1,0 +1,19 @@
+{
+  "name": "groundwater-pollution-simulation",
+  "version": "1.0.0",
+  "description": "地下水污染三维可视化系统",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": ["groundwater", "pollution", "three.js", "visualization"],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.140.0",
+    "@tweenjs/tween.js": "^23.1.1",
+    "express": "^4.18.2",
+    "socket.io-client": "^4.7.4",
+    "axios": "^1.6.5"
+  }
+}

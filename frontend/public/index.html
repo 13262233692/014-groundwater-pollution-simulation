@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>地下水污染三维可视化系统</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <!-- 主容器 -->
+  <div id="app-container">
+    
+    <!-- 顶部标题栏 -->
+    <header id="top-bar">
+      <div class="logo">
+        <span class="logo-icon">💧</span>
+        <h1>地下水污染三维可视化系统</h1>
+      </div>
+      <div id="connection-status" class="status-indicator">
+        <span class="status-dot"></span>
+        <span class="status-text">连接中...</span>
+      </div>
+    </header>
+
+    <!-- 主体区域 -->
+    <main id="main-content">
+      
+      <!-- 左侧控制面板 -->
+      <aside id="control-panel">
+        
+        <!-- 视角切换 -->
+        <div class="control-section">
+          <h3 class="section-title">视角切换</h3>
+          <div class="view-buttons">
+            <button class="view-btn" data-view="perspective">透视图</button>
+            <button class="view-btn" data-view="top">顶视图</button>
+            <button class="view-btn" data-view="side">侧视图</button>
+          </div>
+        </div>
+
+        <!-- 污染源设置 -->
+        <div class="control-section">
+          <h3 class="section-title">污染源设置</h3>
+          <div class="control-group">
+            <label>X坐标: <span id="source-x-value">50</span></label>
+            <input type="range" id="source-x" min="0" max="100" value="50" class="slider">
+          </div>
+          <div class="control-group">
+            <label>Y坐标: <span id="source-y-value">50</span></label>
+            <input type="range" id="source-y" min="0" max="100" value="50" class="slider">
+          </div>
+          <div class="control-group">
+            <label>深度: <span id="source-z-value">-10</span></label>
+            <input type="range" id="source-z" min="-50" max="0" value="-10" class="slider">
+          </div>
+          <div class="control-group">
+            <label>污染强度: <span id="source-intensity-value">100</span></label>
+            <input type="range" id="source-intensity" min="0" max="200" value="100" class="slider">
+          </div>
+          <button id="apply-source-btn" class="primary-btn">应用污染源</button>
+        </div>
+
+        <!-- 时间轴控制 -->
+        <div class="control-section">
+          <h3 class="section-title">时间轴控制</h3>
+          <div class="timeline-info">
+            <span>当前时间: <span id="current-time">第 0 天</span></span>
+          </div>
+          <input type="range" id="timeline" min="0" max="365" value="0" class="slider">
+          <div class="timeline-buttons">
+            <button id="play-btn" class="action-btn">▶ 播放</button>
+            <button id="pause-btn" class="action-btn">⏸ 暂停</button>
+            <button id="reset-btn" class="action-btn">⏮ 重置</button>
+          </div>
+          <div class="control-group">
+            <label>播放速度: <span id="speed-value">1x</span></label>
+            <input type="range" id="speed-control" min="1" max="10" value="1" class="slider">
+          </div>
+        </div>
+
+        <!-- 溯源分析 -->
+        <div class="control-section">
+          <h3 class="section-title">溯源分析</h3>
+          <div class="control-group">
+            <label>选择监测井:</label>
+            <select id="well-select" class="select-input">
+              <option value="">-- 请选择 --</option>
+            </select>
+          </div>
+          <button id="start-tracing-btn" class="primary-btn">🔍 开始溯源</button>
+          <button id="clear-tracing-btn" class="action-btn">清除溯源路径</button>
+        </div>
+
+        <!-- 显示选项 -->
+        <div class="control-section">
+          <h3 class="section-title">显示选项</h3>
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-geology" checked>
+            <span>显示地质结构</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-pollution" checked>
+            <span>显示污染物热力图</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-wells" checked>
+            <span>显示监测井</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-grid" checked>
+            <span>显示网格</span>
+          </label>
+        </div>
+
+      </aside>
+
+      <!-- Three.js 画布容器 -->
+      <section id="scene-container">
+        <canvas id="three-canvas"></canvas>
+        
+        <!-- 监测井详情弹窗 -->
+        <div id="well-popup" class="popup hidden">
+          <div class="popup-header">
+            <h4 id="popup-title">监测井详情</h4>
+            <button id="popup-close" class="close-btn">×</button>
+          </div>
+          <div class="popup-body">
+            <div class="info-row"><span>井号:</span><span id="well-id">-</span></div>
+            <div class="info-row"><span>位置:</span><span id="well-position">-</span></div>
+            <div class="info-row"><span>深度:</span><span id="well-depth">-</span></div>
+            <div class="info-row"><span>污染物浓度:</span><span id="well-concentration">-</span></div>
+            <div class="info-row"><span>pH值:</span><span id="well-ph">-</span></div>
+            <div class="info-row"><span>温度:</span><span id="well-temperature">-</span></div>
+            <div class="info-row"><span>更新时间:</span><span id="well-updatetime">-</span></div>
+          </div>
+        </div>
+
+        <!-- 颜色图例 -->
+        <div id="color-legend">
+          <h5>污染物浓度</h5>
+          <div class="legend-bar">
+            <div class="legend-gradient"></div>
+            <div class="legend-labels">
+              <span>低</span>
+              <span>中</span>
+              <span>高</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- 底部状态栏 -->
+    <footer id="bottom-bar">
+      <div class="stat-item">
+        <span class="stat-label">模拟区域:</span>
+        <span class="stat-value">100m × 100m × 50m</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">地质层数:</span>
+        <span class="stat-value" id="layer-count">5</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">监测井数量:</span>
+        <span class="stat-value" id="well-count">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">帧率:</span>
+        <span class="stat-value" id="fps-value">0 FPS</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Three.js 及依赖库 -->
+  <script src="/node_modules/three/build/three.min.js"></script>
+  <script src="/node_modules/three/examples/js/controls/OrbitControls.js"></script>
+  <script src="/node_modules/@tweenjs/tween.js/dist/tween.umd.js"></script>
+  <script src="/node_modules/axios/dist/axios.min.js"></script>
+  <script src="/node_modules/socket.io-client/dist/socket.io.min.js"></script>
+
+  <!-- 应用模块 -->
+  <script src="/src/api.js"></script>
+  <script src="/src/websocket.js"></script>
+  <script src="/src/geologyRenderer.js"></script>
+  <script src="/src/pollutionRenderer.js"></script>
+  <script src="/src/monitoringWells.js"></script>
+  <script src="/src/sourceTracing.js"></script>
+  <script src="/src/controls.js"></script>
+  <script src="/src/main.js"></script>
+</body>
+</html>
