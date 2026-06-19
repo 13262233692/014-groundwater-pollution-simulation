@@ -393,6 +393,28 @@ GroundwaterApp.applyPollutionSource = function() {
 };
 
 /* ========================================
+   Toast提示工具
+   ======================================== */
+GroundwaterApp.showToast = function(message, type = 'info', duration = 3500) {
+  if (!document.querySelector('.toast-container')) {
+    const c = document.createElement('div');
+    c.className = 'toast-container';
+    document.body.appendChild(c);
+  }
+  const container = document.querySelector('.toast-container');
+  const toast = document.createElement('div');
+  toast.className = 'toast ' + type;
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.style.transition = 'all 0.3s';
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(50px)';
+    setTimeout(() => toast.remove(), 300);
+  }, duration);
+};
+
+/* ========================================
    应用程序启动入口
    ======================================== */
 window.addEventListener('DOMContentLoaded', () => {

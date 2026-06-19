@@ -11,6 +11,7 @@ import os
 import threading
 import time
 import json
+from typing import Optional, Tuple, Dict, Any, List
 
 # 添加当前目录到路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +20,27 @@ from geology_model import GeologyModel, create_default_geology_model
 from fem_solver import DarcySolver, AdvectionDiffusionSolver
 from pollution_simulation import PollutionSource, PollutionSimulation
 from source_tracing import SourceTracing
+
+# 导入高级功能扩展
+try:
+    from advanced_modules import (
+        PredictionWarningSystem, WarningLevel,
+        WaterSupplySwitchSystem, WaterSource, WaterDemand,
+        WaterSourceType, SwitchRecommendation,
+        CompetitiveDiffusionModel, CompetitiveSource, PollutantInteraction,
+        GroundwaterOptimizer, PumpingWell,
+        AutoIsolationSystem, PipelineValve, HydraulicBarrier,
+        IsolationAction, ContainmentZoneLevel,
+        create_default_prediction_system,
+        create_default_water_supply_system,
+        create_default_competitive_model,
+        create_default_optimizer,
+        create_default_isolation_system
+    )
+    ADVANCED_MODULES_AVAILABLE = True
+except Exception as _imp_err:
+    print(f"[警告] 高级功能模块加载失败：{_imp_err}")
+    ADVANCED_MODULES_AVAILABLE = False
 
 # 创建Flask应用
 app = Flask(__name__)
@@ -62,6 +84,37 @@ simulation_status = {
     "end_time": None,
     "error": None
 }
+
+# 高级功能全局状态
+prediction_system: Optional[PredictionWarningSystem] = None
+water_supply_system: Optional[WaterSupplySwitchSystem] = None
+competitive_model: Optional[CompetitiveDiffusionModel] = None
+optimizer: Optional[GroundwaterOptimizer] = None
+isolation_system: Optional[AutoIsolationSystem] = None
+
+
+def init_advanced_systems():
+    """初始化所有高级功能系统"""
+    global prediction_system, water_supply_system, competitive_model
+    global optimizer, isolation_system
+    if not ADVANCED_MODULES_AVAILABLE:
+        print("[警告] 高级功能系统未初始化（模块不可用）")
+        return
+    try:
+        prediction_system = create_default_prediction_system()
+        water_supply_system = create_default_water_supply_system()
+        competitive_model = create_default_competitive_model()
+        optimizer = create_default_optimizer()
+        isolation_system = create_default_isolation_system()
+        print("[高级功能] 5大新增功能系统初始化完成")
+    except Exception as err:
+        print(f"[错误] 高级功能初始化失败：{err}")
+        import traceback
+        traceback.print_exc()
+
+
+# 初始化
+init_advanced_systems()
 
 
 @app.route('/api/health', methods=['GET'])
@@ -739,6 +792,449 @@ def get_full_summary():
         "success": True,
         "data": result
     })
+
+
+# ============================================================
+# 高级功能API：1. 污染扩散预测预警系统
+# ============================================================
+
+@app.route('/api/advanced/available', methods=['GET'])
+def check_advanced_available():
+    return jsonify({
+        "success": True,
+        "available": ADVANCED_MODULES_AVAILABLE,
+        "modules": [
+            "prediction_warning",
+            "water_supply_switch",
+            "competitive_diffusion",
+            "groundwater_optimization",
+            "auto_isolation"
+        ] if ADVANCED_MODULES_AVAILABLE else []
+    })
+
+
+@app.route('/api/prediction/predict', methods=['POST'])
+def api_predict_pollution():
+    """
+    预测指定井指定污染物的未来扩散趋势
+    POST body: {
+        well_id: str, pollutant: str, forecast_days: int,
+        history: [float] (可选，不提供则使用内置缓冲)
+    }
+    """
+    if not ADVANCED_MODULES_AVAILABLE or prediction_system is None:
+        return jsonify({"success": False, "error": "预测模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        well_id = params.get("well_id", "MW-01")
+        pollutant = params.get("pollutant", "benzene")
+        forecast_days = int(params.get("forecast_days", 30))
+        history = params.get("history")
+
+        # 如果没有提供历史，用模拟结果生成
+        if history is None and simulation_instance is not None:
+            hist_series = []
+            for snap in simulation_instance.monitoring_well_data:
+                for w in snap["wells"]:
+                    if w.get("well_id") == well_id or (well_id.endswith("01") and "MW-01" in str(w.get("well_id", ""))):
+                        vals = [c for k, c in w.items() if "concentration" in k.lower() and isinstance(c, (int, float))]
+                        if vals:
+                            hist_series.append(max(vals))
+                        break
+            if len(hist_series) < 6:
+                hist_series = [0.0005 * (1 + 0.2 * i + 0.05 * i * i) for i in range(20)]
+            history = hist_series
+        if history is None:
+            history = [0.0005 * (1 + 0.15 * i) for i in range(20)]
+
+        # 添加到历史缓冲
+        for i, val in enumerate(history):
+            prediction_system.add_history_point(well_id, pollutant, float(val),
+                                                time.time() - (len(history) - i) * 3600)
+
+        result = prediction_system.predict_ensemble(well_id, pollutant, forecast_days, history)
+        warning_summary = prediction_system.get_warning_summary()
+
+        return safe_jsonify({
+            "success": True,
+            "data": {
+                "well_id": result.well_id,
+                "pollutant": result.pollutant,
+                "method": result.prediction_method,
+                "forecast_days": result.forecast_days,
+                "history": result.time_series,
+                "forecast": result.forecast_series,
+                "upper_bound": result.upper_bound,
+                "lower_bound": result.lower_bound,
+                "confidence": result.confidence,
+                "exceedance_probability": result.exceedance_probability,
+                "threshold_exceed_day": result.threshold_exceed_day,
+                "current_level": result.current_level.value,
+                "peak_level": result.predicted_peak_level.value,
+                "threshold": prediction_system._get_threshold(pollutant)
+            },
+            "warnings": warning_summary
+        })
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/prediction/batch', methods=['POST'])
+def api_prediction_batch():
+    """批量预测所有井"""
+    if not ADVANCED_MODULES_AVAILABLE or prediction_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        forecast_days = int(params.get("forecast_days", 30))
+        wells_data = params.get("wells_data")
+        if wells_data is None:
+            wells_data = {f"MW-{i:02d}": {"benzene": [0.0005 * (1 + 0.15 * j) for j in range(20)]}
+                          for i in range(1, 6)}
+        results = prediction_system.predict_all(wells_data, forecast_days)
+        return safe_jsonify({
+            "success": True,
+            "count": len(results),
+            "data": [
+                {
+                    "well_id": r.well_id, "pollutant": r.pollutant,
+                    "forecast": r.forecast_series,
+                    "current_level": r.current_level.value,
+                    "peak_level": r.predicted_peak_level.value,
+                    "exceed_prob": r.exceedance_probability,
+                    "exceed_day": r.threshold_exceed_day
+                } for r in results
+            ],
+            "summary": prediction_system.get_warning_summary()
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/prediction/warnings', methods=['GET'])
+def api_get_warnings():
+    if not ADVANCED_MODULES_AVAILABLE or prediction_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    return safe_jsonify({
+        "success": True,
+        "data": prediction_system.get_warning_summary()
+    })
+
+
+# ============================================================
+# 高级功能API：2. 城市供水动态切换机制
+# ============================================================
+
+@app.route('/api/water-supply/status', methods=['GET'])
+def api_water_supply_status():
+    if not ADVANCED_MODULES_AVAILABLE or water_supply_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    return safe_jsonify({"success": True, "data": water_supply_system.get_status()})
+
+
+@app.route('/api/water-supply/optimize', methods=['POST'])
+def api_water_supply_optimize():
+    if not ADVANCED_MODULES_AVAILABLE or water_supply_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        pollution_events = params.get("pollution_events", [])
+        old_alloc = dict(water_supply_system.current_allocations)
+        impact = water_supply_system.analyze_pollution_impact(pollution_events)
+        new_alloc = water_supply_system.optimize_allocation(impact["pollution_risk_map"])
+        recommendations = water_supply_system.recommend_switch(old_alloc, new_alloc)
+        return safe_jsonify({
+            "success": True,
+            "data": {
+                "pollution_impact": impact,
+                "current_allocations": old_alloc,
+                "optimized_allocations": new_alloc,
+                "switch_recommendations": [
+                    {
+                        "time": r.timestamp,
+                        "increase": r.source_to_increase,
+                        "decrease": r.source_to_decrease,
+                        "reason": r.reason,
+                        "cost_change": r.expected_cost_change,
+                        "quality_change": r.expected_quality_change,
+                        "risk": r.risk_level,
+                        "transition_days": r.transition_days
+                    } for r in recommendations
+                ],
+                "status": water_supply_system.get_status()
+            }
+        })
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/water-supply/reset', methods=['POST'])
+def api_reset_water_supply():
+    global water_supply_system
+    if not ADVANCED_MODULES_AVAILABLE:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    water_supply_system = create_default_water_supply_system()
+    return jsonify({"success": True, "message": "供水系统已重置为默认配置"})
+
+
+# ============================================================
+# 高级功能API：3. 多污染源竞争扩散建模
+# ============================================================
+
+@app.route('/api/competitive/initialize', methods=['POST'])
+def api_competitive_initialize():
+    global competitive_model
+    if not ADVANCED_MODULES_AVAILABLE:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        nx = int(params.get("nx", 50))
+        ny = int(params.get("ny", 50))
+        nz = int(params.get("nz", 20))
+        competitive_model = create_default_competitive_model(nx, ny, nz)
+        return jsonify({
+            "success": True,
+            "data": {
+                "pollutants": list(competitive_model.concentrations.keys()),
+                "sources_count": len(competitive_model.sources),
+                "grid": {"nx": nx, "ny": ny, "nz": nz},
+                "interactions": [
+                    {"pair": list(k), "mode": v}
+                    for k, v in competitive_model.interaction_mode.items()
+                ]
+            }
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/competitive/simulate', methods=['POST'])
+def api_competitive_simulate():
+    global competitive_model
+    if not ADVANCED_MODULES_AVAILABLE or competitive_model is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        total_days = float(params.get("total_days", 20))
+        dt_hours = float(params.get("dt_hours", 12))
+        total_seconds = total_days * 86400
+        dt = dt_hours * 3600
+        progress_list = []
+
+        def cb(progress, t):
+            progress_list.append({"progress": float(progress), "time_days": float(t)})
+
+        summary = competitive_model.simulate(total_seconds, dt,
+                                              callback=cb if False else None)
+        analysis = competitive_model.analyze()
+        slice_data = competitive_model.get_slice(axis="z")
+        return safe_jsonify({
+            "success": True,
+            "summary": summary,
+            "analysis": analysis,
+            "slice_z_mid": slice_data
+        })
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/competitive/slice', methods=['GET'])
+def api_competitive_slice():
+    if not ADVANCED_MODULES_AVAILABLE or competitive_model is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    axis = request.args.get("axis", "z")
+    index = int(request.args.get("index", 10)) if request.args.get("index") else None
+    return safe_jsonify({
+        "success": True,
+        "data": competitive_model.get_slice(axis, index)
+    })
+
+
+# ============================================================
+# 高级功能API：4. 地下水资源优化调度
+# ============================================================
+
+@app.route('/api/optimizer/config', methods=['GET'])
+def api_optimizer_config():
+    if not ADVANCED_MODULES_AVAILABLE or optimizer is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    return safe_jsonify({
+        "success": True,
+        "data": {
+            "wells": [
+                {"id": w.well_id, "x": w.x, "y": w.y, "z": w.z_layer,
+                 "max_rate": w.max_rate_m3_per_day, "priority": w.priority,
+                 "cost": w.cost_per_m3, "recharge": w.is_recharge}
+                for w in optimizer.pumping_wells.values()
+            ],
+            "constraints": {
+                "min_head": optimizer.min_head,
+                "max_drawdown": optimizer.max_drawdown,
+                "max_total_pumping": optimizer.max_total_pumping,
+                "min_recharge": optimizer.min_recharge
+            }
+        }
+    })
+
+
+@app.route('/api/optimizer/optimize', methods=['POST'])
+def api_optimizer_run():
+    if not ADVANCED_MODULES_AVAILABLE or optimizer is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+        demand = float(params.get("demand_m3_per_day", 28000))
+        iterations = int(params.get("iterations", 2000))
+        seed = int(params.get("seed", 42))
+        # 可选更新约束
+        if "constraints" in params:
+            c = params["constraints"]
+            optimizer.set_constraints(
+                min_head=c.get("min_head"),
+                max_drawdown=c.get("max_drawdown"),
+                max_pumping=c.get("max_total_pumping"),
+                min_recharge=c.get("min_recharge")
+            )
+        result = optimizer.optimize(iterations=iterations, demand=demand, seed=seed)
+        schedule = optimizer.generate_schedule(days=30)
+        return safe_jsonify({
+            "success": True,
+            "optimization": result,
+            "30_day_schedule": schedule
+        })
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ============================================================
+# 高级功能API：5. 灾害自动隔离控制系统
+# ============================================================
+
+@app.route('/api/isolation/config', methods=['GET'])
+def api_isolation_config():
+    if not ADVANCED_MODULES_AVAILABLE or isolation_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    return safe_jsonify({
+        "success": True,
+        "data": {
+            "valves": isolation_system.get_valve_status(),
+            "barriers": isolation_system.get_barrier_status(),
+            "zones": [
+                {"id": zid, **{k: v for k, v in z.items() if k != "x_range" and k != "y_range" and k != "z_range"},
+                 "x_range": list(z["x_range"]), "y_range": list(z["y_range"]),
+                 "z_range": list(z["z_range"])}
+                for zid, z in isolation_system.zones.items()
+            ],
+            "emergency_sources": list(isolation_system.emergency_sources.values())
+        }
+    })
+
+
+@app.route('/api/isolation/evaluate', methods=['POST'])
+def api_isolation_evaluate():
+    if not ADVANCED_MODULES_AVAILABLE or isolation_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    try:
+        params = request.get_json() or {}
+
+        # 1) 获取浓度场：优先使用body里的，否则从模拟实例
+        concentration = params.get("concentration_field_2d")
+        nx, ny, nz = 50, 50, 20
+        if concentration is None:
+            if simulation_instance is not None and simulation_instance.advection_diffusion.concentration is not None:
+                c3d = np.array(simulation_instance.advection_diffusion.concentration)
+                concentration = c3d[:, :, nz // 2]
+                nx, ny, nz = c3d.shape
+            else:
+                # 模拟一个扩散场景：以(20,25,10)为中心
+                X, Y = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
+                cx, cy = 20, 25
+                dist2 = (X - cx) ** 2 + (Y - cy) ** 2
+                concentration = 0.05 * np.exp(-dist2 / 100)
+        c_3d = np.zeros((nx, ny, nz), dtype=np.float64)
+        for k in range(nz):
+            c_3d[:, :, k] = np.array(concentration, dtype=np.float64) * np.exp(-abs(k - nz // 2) * 0.2)
+
+        thresholds = params.get("thresholds", prediction_system.POLLUTANT_THRESHOLDS
+                                if prediction_system else {"benzene": 0.01})
+        source_positions = params.get("source_positions")
+
+        result = isolation_system.evaluate_and_isolate(
+            c_3d, thresholds,
+            source_positions=source_positions
+        )
+        iso_map = isolation_system.generate_isolation_map()
+        history = isolation_system.get_action_history(limit=50)
+
+        return safe_jsonify({
+            "success": True,
+            "evaluation": result,
+            "valves": isolation_system.get_valve_status(),
+            "barriers": isolation_system.get_barrier_status(),
+            "isolation_map": iso_map,
+            "recent_actions": history
+        })
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/isolation/history', methods=['GET'])
+def api_isolation_history():
+    if not ADVANCED_MODULES_AVAILABLE or isolation_system is None:
+        return jsonify({"success": False, "error": "模块不可用"}), 503
+    limit = int(request.args.get("limit", 50))
+    return safe_jsonify({
+        "success": True,
+        "data": isolation_system.get_action_history(limit)
+    })
+
+
+@app.route('/api/advanced/status', methods=['GET'])
+def api_all_advanced_status():
+    """获取所有高级功能的运行状态摘要"""
+    status = {
+        "modules_available": ADVANCED_MODULES_AVAILABLE,
+        "prediction": None, "water_supply": None,
+        "competitive": None, "optimizer": None, "isolation": None
+    }
+    try:
+        if prediction_system:
+            status["prediction"] = prediction_system.get_warning_summary()
+        if water_supply_system:
+            s = water_supply_system.get_status()
+            status["water_supply"] = {
+                "active_sources": len(s["active_sources"]),
+                "disabled_sources": len(s["disabled_sources"]),
+                "supply_ratio": s["supply_ratio"],
+                "shortfall": s["shortfall"]
+            }
+        if competitive_model:
+            status["competitive"] = {
+                "pollutants": list(competitive_model.concentrations.keys()),
+                "simulation_days": competitive_model.current_time / 86400,
+                "final_max": {n: float(np.max(C))
+                              for n, C in competitive_model.concentrations.items()}
+            }
+        if optimizer:
+            status["optimizer"] = {
+                "wells_count": len(optimizer.pumping_wells),
+                "has_solution": optimizer.optimal_rates is not None
+            }
+        if isolation_system:
+            status["isolation"] = {
+                "level": isolation_system.isolation_status["containment_level"],
+                "actions_count": len(isolation_system.action_history),
+                "valves_closed": sum(1 for v in isolation_system.valves.values() if not v.is_open),
+                "barriers_active": sum(1 for b in isolation_system.barriers.values() if b.active)
+            }
+    except Exception:
+        pass
+    return safe_jsonify({"success": True, "data": status})
 
 
 def print_banner():

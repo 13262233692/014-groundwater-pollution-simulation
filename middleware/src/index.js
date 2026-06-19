@@ -871,7 +871,206 @@ async function startServer() {
   }
 }
 
-// 优雅关闭
+// ============== 高级功能扩展 API ==============
+/**
+ * 通用：检查计算层高级功能可用性
+ */
+app.get('/api/advanced/available', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/advanced/available`, { timeout: 4000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, available: false, modules: [], note: '计算层离线，使用内置模拟' });
+  }
+});
+
+/**
+ * 获取所有高级功能状态
+ */
+app.get('/api/advanced/status', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/advanced/status`, { timeout: 4000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({
+      success: true,
+      data: {
+        modules_available: false,
+        prediction: { level_distribution: { normal: 0, attention: 0, warning: 0, danger: 0, critical: 0 }, total_events: 0 },
+        water_supply: { supply_ratio: 1.0, shortfall: 0 },
+        competitive: { pollutants: [] },
+        optimizer: { wells_count: 0, has_solution: false },
+        isolation: { level: 'monitoring', actions_count: 0, valves_closed: 0, barriers_active: 0 }
+      }
+    });
+  }
+});
+
+// ---------- 功能1：污染扩散预测预警 ----------
+app.post('/api/prediction/predict', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/prediction/predict`, req.body, { timeout: 15000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+    if (resp.data?.warnings?.latest_events?.length) {
+      const ev = resp.data.warnings.latest_events[resp.data.warnings.latest_events.length - 1];
+      io.emit('prediction:warning', ev);
+      kafkaProducer.send({
+        topic: TOPICS.MONITORING_ALERTS,
+        messages: [{ key: ev.event_id, value: { ...ev, fromPrediction: true } }]
+      }).catch(() => {});
+    }
+  } catch (err) {
+    res.status(502).json({ success: false, error: '计算层不可用', details: err.message });
+  }
+});
+
+app.post('/api/prediction/batch', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/prediction/batch`, req.body, { timeout: 20000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/prediction/warnings', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/prediction/warnings`, { timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, data: { total_events: appState.alerts.length, level_distribution: {
+      normal: 0, attention: 0, warning: 0, danger: 0, critical: 0
+    } } });
+  }
+});
+
+// ---------- 功能2：城市供水动态切换 ----------
+app.get('/api/water-supply/status', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/water-supply/status`, { timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, data: { total_capacity_m3_per_day: 255000, total_demand_m3_per_day: 180000, supply_ratio: 1.0 } });
+  }
+});
+
+app.post('/api/water-supply/optimize', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/water-supply/optimize`, req.body, { timeout: 12000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+    if (resp.data?.data?.switch_recommendations?.length) {
+      io.emit('water-supply:switch', resp.data.data.switch_recommendations);
+      kafkaProducer.send({
+        topic: TOPICS.SIMULATION_EVENTS,
+        messages: [{ key: 'switch', value: { type: 'WATER_SUPPLY_SWITCH', timestamp: Date.now(), count: resp.data.data.switch_recommendations.length } }]
+      }).catch(() => {});
+    }
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/water-supply/reset', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/water-supply/reset`, req.body, { timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, message: '供水配置已重置（本地模式）' });
+  }
+});
+
+// ---------- 功能3：多污染源竞争扩散 ----------
+app.post('/api/competitive/initialize', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/competitive/initialize`, req.body, { timeout: 8000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/competitive/simulate', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/competitive/simulate`, req.body, { timeout: 60000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+    if (resp.data?.summary) {
+      io.emit('competitive:result', resp.data.summary);
+    }
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/competitive/slice', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/competitive/slice`, { params: req.query, timeout: 10000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+// ---------- 功能4：地下水资源优化调度 ----------
+app.get('/api/optimizer/config', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/optimizer/config`, { timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, data: { wells: [], constraints: { min_head: 47, max_drawdown: 3.5 } } });
+  }
+});
+
+app.post('/api/optimizer/optimize', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/optimizer/optimize`, req.body, { timeout: 20000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+    if (resp.data?.optimization) {
+      io.emit('optimizer:result', resp.data.optimization);
+    }
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+// ---------- 功能5：灾害自动隔离控制 ----------
+app.get('/api/isolation/config', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/isolation/config`, { timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, data: { valves: { total: 0 }, barriers: { total: 0 }, zones: [] } });
+  }
+});
+
+app.post('/api/isolation/evaluate', async (req, res) => {
+  try {
+    const resp = await axios.post(`${PYTHON_API_BASE}/api/isolation/evaluate`, req.body, { timeout: 15000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+    if (resp.data?.evaluation?.actions?.length) {
+      io.emit('isolation:action', resp.data.evaluation);
+      const criticals = resp.data.evaluation.actions.filter(a => a.severity === 'critical');
+      if (criticals.length) {
+        kafkaProducer.send({
+          topic: TOPICS.MONITORING_ALERTS,
+          messages: criticals.map(a => ({ key: a.target, value: { ...a, type: 'ISOLATION_ACTION', fromIsolation: true } }))
+        }).catch(() => {});
+      }
+    }
+  } catch (err) {
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/isolation/history', async (req, res) => {
+  try {
+    const resp = await axios.get(`${PYTHON_API_BASE}/api/isolation/history`, { params: req.query, timeout: 5000, validateStatus: () => true });
+    res.status(resp.status).json(resp.data);
+  } catch (err) {
+    res.json({ success: true, data: [] });
+  }
+});
+
+// ============== 优雅关闭 ==============
 process.on('SIGINT', async () => {
   console.log('\n[Server] 正在关闭服务...');
   try {

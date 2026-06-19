@@ -147,6 +147,128 @@
             </div>
           </div>
         </div>
+
+        <!-- 高级功能浮窗 -->
+        <div id="advanced-panel" class="floating-panel">
+          <div class="panel-header">
+            <div class="panel-tabs">
+              <button class="tab-btn active" data-tab="prediction">📈 预测预警</button>
+              <button class="tab-btn" data-tab="supply">💧 供水切换</button>
+              <button class="tab-btn" data-tab="competition">⚗️ 竞争扩散</button>
+              <button class="tab-btn" data-tab="optimizer">⛏️ 资源调度</button>
+              <button class="tab-btn" data-tab="isolation">🛡️ 灾害隔离</button>
+            </div>
+          </div>
+          <div class="panel-content">
+            <!-- 预测预警 Tab -->
+            <div id="tab-prediction" class="tab-pane active">
+              <div class="panel-form">
+                <div class="form-row">
+                  <label>监测井:</label>
+                  <select id="pred-well-select" class="select-input">
+                    <option value="MW-01">MW-01</option>
+                    <option value="MW-02">MW-02</option>
+                    <option value="MW-03">MW-03</option>
+                  </select>
+                  <label>污染物:</label>
+                  <select id="pred-pollutant" class="select-input">
+                    <option value="benzene">苯</option>
+                    <option value="toluene">甲苯</option>
+                    <option value="xylene">二甲苯</option>
+                    <option value="ethylbenzene">乙苯</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>预测天数: <span id="pred-days-value">30</span>天</label>
+                  <input type="range" id="pred-days" min="7" max="90" value="30" class="slider">
+                </div>
+                <button id="run-prediction-btn" class="primary-btn">🔮 运行预测</button>
+              </div>
+              <div id="pred-result" class="result-area">
+                <div class="result-header">预测结果</div>
+                <canvas id="pred-chart" width="340" height="150"></canvas>
+                <div class="result-stats" id="pred-stats"></div>
+              </div>
+            </div>
+            <!-- 供水切换 Tab -->
+            <div id="tab-supply" class="tab-pane">
+              <div class="panel-form">
+                <button id="run-supply-opt-btn" class="primary-btn">🔀 优化供水分配</button>
+                <button id="reset-supply-btn" class="action-btn">🔄 重置配置</button>
+              </div>
+              <div id="supply-status" class="result-area">
+                <div class="result-header">供水系统状态</div>
+                <div class="result-stats" id="supply-stats"></div>
+              </div>
+              <div id="supply-allocations" class="result-area">
+                <div class="result-header">各区域分配</div>
+                <div id="alloc-chart"></div>
+              </div>
+              <div id="supply-recommendations" class="result-area">
+                <div class="result-header">切换建议</div>
+                <div id="recommendations-list"></div>
+              </div>
+            </div>
+            <!-- 竞争扩散 Tab -->
+            <div id="tab-competition" class="tab-pane">
+              <div class="panel-form">
+                <div class="form-row">
+                  <label>总模拟天数: <span id="comp-days-value">20</span></label>
+                  <input type="range" id="comp-days" min="5" max="60" value="20" class="slider">
+                </div>
+                <button id="run-comp-btn" class="primary-btn">⚗️ 运行竞争扩散模拟</button>
+              </div>
+              <div id="comp-summary" class="result-area">
+                <div class="result-header">竞争扩散分析</div>
+                <canvas id="comp-chart" width="340" height="150"></canvas>
+                <div class="result-stats" id="comp-stats"></div>
+              </div>
+              <div id="comp-analysis" class="result-area">
+                <div class="result-header">相互作用分析</div>
+                <div id="interaction-list"></div>
+              </div>
+            </div>
+            <!-- 资源调度 Tab -->
+            <div id="tab-optimizer" class="tab-pane">
+              <div class="panel-form">
+                <div class="form-row">
+                  <label>日需水量: <span id="opt-demand-value">28000</span>m³</label>
+                  <input type="range" id="opt-demand" min="10000" max="50000" step="1000" value="28000" class="slider">
+                </div>
+                <div class="form-row">
+                  <label>迭代次数: <span id="opt-iter-value">1000</span></label>
+                  <input type="range" id="opt-iter" min="500" max="3000" step="100" value="1000" class="slider">
+                </div>
+                <button id="run-optimizer-btn" class="primary-btn">📊 运行优化调度</button>
+              </div>
+              <div id="opt-result" class="result-area">
+                <div class="result-header">优化调度方案</div>
+                <canvas id="opt-chart" width="340" height="150"></canvas>
+                <div class="result-stats" id="opt-stats"></div>
+                <div id="opt-wells-list"></div>
+              </div>
+            </div>
+            <!-- 灾害隔离 Tab -->
+            <div id="tab-isolation" class="tab-pane">
+              <div class="panel-form">
+                <button id="run-isolation-btn" class="primary-btn danger-btn">🛡️ 评估并启动隔离</button>
+              </div>
+              <div id="iso-evaluation" class="result-area">
+                <div class="result-header">围堵评估结果</div>
+                <div class="result-stats" id="iso-stats"></div>
+              </div>
+              <div id="iso-actions" class="result-area">
+                <div class="result-header">已执行隔离动作</div>
+                <div id="action-list"></div>
+              </div>
+              <div id="iso-config" class="result-area">
+                <div class="result-header">设施状态</div>
+                <div id="facility-status"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </section>
 
     </main>
@@ -187,6 +309,7 @@
   <script src="/src/monitoringWells.js"></script>
   <script src="/src/sourceTracing.js"></script>
   <script src="/src/controls.js"></script>
+  <script src="/src/advancedControls.js"></script>
   <script src="/src/main.js"></script>
 </body>
 </html>
