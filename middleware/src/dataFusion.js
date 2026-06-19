@@ -18,6 +18,8 @@ class DataFusion {
     this.options = {
       // 时间对齐窗口（毫秒）
       timeWindow: options.timeWindow || 2000,
+      // 乱序延迟窗口（毫秒）- 用于等待迟到的消息
+      outOfOrderDelay: options.outOfOrderDelay || 500,
       // 异常值判定：标准差倍数阈值
       outlierStdThreshold: options.outlierStdThreshold || 3,
       // 最小有效数据点数量
@@ -26,6 +28,10 @@ class DataFusion {
       interpolationRadius: options.interpolationRadius || 1000,
       // 幂参数（IDW插值）
       powerParameter: options.powerParameter || 2,
+      // 是否启用归一化
+      enableNormalization: options.enableNormalization !== false,
+      // 归一化方法： 'minmax' | 'zscore' | 'relative'
+      normalizationMethod: options.normalizationMethod || 'minmax',
       ...options
     };
 
@@ -40,6 +46,16 @@ class DataFusion {
 
     // 数据质量历史记录
     this.qualityHistory = new Map();
+
+    // 归一化参考值 { pollutant: { min, max, mean, std } }
+    this.normalizationRefs = {};
+    
+    // 乱序统计
+    this.outOfOrderStats = {
+      totalMessages: 0,
+      outOfOrderCount: 0,
+      maxDelayMs: 0
+    };
   }
 
   /**
@@ -121,7 +137,7 @@ class DataFusion {
       wellId,
       timestamp: data.timestamp || Date.now(),
       receivedAt: Date.now(),
-      concentrations: data.concentrations || {},
+      concentrations: { ...data.concentrations } || {},
       temperature: data.temperature,
       ph: data.ph,
       flowRate: data.flowRate,
@@ -129,13 +145,47 @@ class DataFusion {
       flags: {
         isOutlier: false,
         isInterpolated: false,
-        isAligned: false
+        isAligned: false,
+        isOutOfOrder: false,
+        isNormalized: false
       }
     };
 
-    // 存入原始数据缓冲区
+    // 更新归一化参考统计（必须在归一化之前）
+    this._updateNormalizationRefs(dataPoint.concentrations);
+
+    // 归一化浓度值（使用更新后的参考值）
+    if (this.options.enableNormalization) {
+      this._normalizeConcentrations(dataPoint);
+    }
+
+    // 存入原始数据缓冲区（保持按时间戳排序）
     const buffer = this.rawDataBuffer.get(wellId);
-    buffer.push(dataPoint);
+    
+    // 检测乱序消息
+    this.outOfOrderStats.totalMessages++;
+    const lastTimestamp = buffer.length > 0 ? buffer[buffer.length - 1].timestamp : 0;
+    
+    if (dataPoint.timestamp < lastTimestamp) {
+      // 乱序消息 - 统计并标记
+      this.outOfOrderStats.outOfOrderCount++;
+      const delay = lastTimestamp - dataPoint.timestamp;
+      this.outOfOrderStats.maxDelayMs = Math.max(this.outOfOrderStats.maxDelayMs, delay);
+      dataPoint.flags.isOutOfOrder = true;
+      dataPoint.flags.outOfOrderDelayMs = delay;
+      
+      // 二分查找插入位置，保持buffer有序
+      const insertIndex = this._binarySearchInsertIndex(buffer, dataPoint.timestamp);
+      buffer.splice(insertIndex, 0, dataPoint);
+      
+      console.debug(`[DataFusion] 乱序消息检测: 井${wellId}, 延迟${delay}ms`);
+    } else {
+      // 正常顺序，直接追加
+      buffer.push(dataPoint);
+    }
+
+    // 更新归一化参考统计
+    this._updateNormalizationRefs(dataPoint.concentrations);
 
     // 限制缓冲区大小（保留最近1000条）
     if (buffer.length > 1000) {
@@ -143,6 +193,108 @@ class DataFusion {
     }
 
     return dataPoint;
+  }
+
+  /**
+   * 二分查找插入位置（升序）
+   * @private
+   */
+  _binarySearchInsertIndex(buffer, timestamp) {
+    let low = 0;
+    let high = buffer.length;
+    
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (buffer[mid].timestamp < timestamp) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    
+    return low;
+  }
+
+  /**
+   * 更新归一化参考统计
+   * @private
+   */
+  _updateNormalizationRefs(concentrations) {
+    if (!concentrations) return;
+    
+    for (const [pollutant, value] of Object.entries(concentrations)) {
+      if (typeof value !== 'number' || !isFinite(value)) continue;
+      
+      if (!this.normalizationRefs[pollutant]) {
+        this.normalizationRefs[pollutant] = {
+          min: value,
+          max: value,
+          sum: value,
+          sumSq: value * value,
+          count: 1
+        };
+      } else {
+        const ref = this.normalizationRefs[pollutant];
+        ref.min = Math.min(ref.min, value);
+        ref.max = Math.max(ref.max, value);
+        ref.sum += value;
+        ref.sumSq += value * value;
+        ref.count++;
+        
+        ref.mean = ref.sum / ref.count;
+        const variance = (ref.sumSq / ref.count) - ref.mean * ref.mean;
+        ref.std = Math.sqrt(Math.max(variance, 0));
+      }
+    }
+  }
+
+  /**
+   * 对数据点的浓度进行归一化
+   * 添加 normalizedConcentrations 字段
+   * @private
+   */
+  _normalizeConcentrations(dataPoint) {
+    if (!dataPoint.concentrations) return;
+    
+    const normalized = {};
+    const method = this.options.normalizationMethod;
+    
+    for (const [pollutant, value] of Object.entries(dataPoint.concentrations)) {
+      if (typeof value !== 'number' || !isFinite(value)) {
+        normalized[pollutant] = null;
+        continue;
+      }
+      
+      const ref = this.normalizationRefs[pollutant];
+      
+      if (!ref || ref.count < 2) {
+        // 参考数据不足，使用相对值
+        normalized[pollutant] = value;
+        continue;
+      }
+      
+      switch (method) {
+        case 'minmax':
+          const range = ref.max - ref.min;
+          normalized[pollutant] = range > 0 ? (value - ref.min) / range : 0.5;
+          break;
+          
+        case 'zscore':
+          normalized[pollutant] = ref.std > 0 ? (value - ref.mean) / ref.std : 0;
+          break;
+          
+        case 'relative':
+          // 相对浓度（相对于平均值）
+          normalized[pollutant] = ref.mean > 0 ? value / ref.mean : 1;
+          break;
+          
+        default:
+          normalized[pollutant] = value;
+      }
+    }
+    
+    dataPoint.normalizedConcentrations = normalized;
+    dataPoint.flags.isNormalized = true;
   }
 
   /**
@@ -295,6 +447,7 @@ class DataFusion {
   /**
    * 3. 空间插值补全
    * 使用IDW（反距离加权）方法对缺失数据进行空间插值
+   * 在归一化空间进行插值以避免量级差异影响
    * @param {Array<Object>} dataPoints - 数据点数组（包含已标记需要插值的点）
    * @returns {Array<Object>} 插值补全后的数据
    */
@@ -305,7 +458,7 @@ class DataFusion {
 
     const pointsToInterpolate = dataPoints.filter(
       dp => dp.flags.needsInterpolation ||
-            Object.keys(dp.concentrations).length === 0
+            Object.keys(dp.concentrations || {}).length === 0
     );
 
     if (validPoints.length < this.options.minValidPoints) {
@@ -320,14 +473,21 @@ class DataFusion {
       }
     });
 
+    const useNormalized = this.options.enableNormalization &&
+                          validPoints.every(dp => dp.normalizedConcentrations);
+
     // 对每个需要插值的点进行IDW插值
     for (const targetPoint of pointsToInterpolate) {
       const well = this.wellsRegistry.get(targetPoint.wellId);
       if (!well) continue;
 
       targetPoint.concentrations = targetPoint.concentrations || {};
+      if (useNormalized) {
+        targetPoint.normalizedConcentrations = targetPoint.normalizedConcentrations || {};
+      }
       targetPoint.interpolationInfo = {
         method: 'IDW',
+        useNormalized,
         referenceWells: [],
         timestamp: Date.now()
       };
@@ -336,7 +496,10 @@ class DataFusion {
         // 收集该污染物的有效参考点
         const references = validPoints.filter(vp => {
           const vWell = this.wellsRegistry.get(vp.wellId);
-          return vWell && typeof vp.concentrations?.[pollutant] === 'number';
+          const hasValue = useNormalized
+            ? typeof vp.normalizedConcentrations?.[pollutant] === 'number'
+            : typeof vp.concentrations?.[pollutant] === 'number';
+          return vWell && hasValue;
         });
 
         if (references.length === 0) continue;
@@ -362,7 +525,9 @@ class DataFusion {
 
           // IDW权重: w = 1 / d^p
           const weight = 1 / Math.pow(distance, this.options.powerParameter);
-          const value = ref.concentrations[pollutant];
+          const value = useNormalized
+            ? ref.normalizedConcentrations[pollutant]
+            : ref.concentrations[pollutant];
 
           weightedSum += weight * value;
           weightSum += weight;
@@ -377,7 +542,36 @@ class DataFusion {
         }
 
         if (weightSum > 0) {
-          targetPoint.concentrations[pollutant] = weightedSum / weightSum;
+          const interpolatedValue = weightedSum / weightSum;
+          
+          if (useNormalized) {
+            // 保存归一化插值结果
+            targetPoint.normalizedConcentrations[pollutant] = interpolatedValue;
+            // 反归一化得到原始浓度
+            const ref = this.normalizationRefs[pollutant];
+            if (ref && ref.count >= 2) {
+              switch (this.options.normalizationMethod) {
+                case 'minmax':
+                  const range = ref.max - ref.min;
+                  targetPoint.concentrations[pollutant] = range > 0
+                    ? interpolatedValue * range + ref.min
+                    : ref.min;
+                  break;
+                case 'zscore':
+                  targetPoint.concentrations[pollutant] = interpolatedValue * ref.std + ref.mean;
+                  break;
+                case 'relative':
+                  targetPoint.concentrations[pollutant] = interpolatedValue * ref.mean;
+                  break;
+                default:
+                  targetPoint.concentrations[pollutant] = interpolatedValue;
+              }
+            } else {
+              targetPoint.concentrations[pollutant] = interpolatedValue;
+            }
+          } else {
+            targetPoint.concentrations[pollutant] = interpolatedValue;
+          }
         }
       }
 
@@ -611,7 +805,165 @@ class DataFusion {
     this.rawDataBuffer.forEach(v => v.length = 0);
     this.processedDataBuffer.forEach(v => v.length = 0);
     this.qualityHistory.forEach(v => v.length = 0);
+    this.normalizationRefs = {};
+    this.outOfOrderStats = {
+      totalMessages: 0,
+      outOfOrderCount: 0,
+      maxDelayMs: 0
+    };
     console.log('[DataFusion] 已清空所有数据缓存');
+  }
+
+  /**
+   * 获取乱序统计信息
+   */
+  getOutOfOrderStats() {
+    return {
+      ...this.outOfOrderStats,
+      outOfOrderRate: this.outOfOrderStats.totalMessages > 0
+        ? this.outOfOrderStats.outOfOrderCount / this.outOfOrderStats.totalMessages
+        : 0
+    };
+  }
+
+  /**
+   * 获取归一化参考统计
+   */
+  getNormalizationRefs() {
+    return { ...this.normalizationRefs };
+  }
+
+  /**
+   * 生成融合浓度热力图数据
+   * 使用IDW插值生成全场浓度分布
+   * @param {Object} options - 生成选项
+   * @param {string} pollutant - 污染物类型
+   * @param {number} options.gridSize - 网格分辨率
+   * @param {number} options.referenceTime - 参考时间
+   * @returns {Object} 浓度热力图数据
+   */
+  generateConcentrationMap(pollutant, options = {}) {
+    const gridSize = options.gridSize || 20;
+    const referenceTime = options.referenceTime || Date.now();
+
+    // 获取最新融合数据
+    const fusionResult = this.processFusionPipeline(referenceTime);
+    const validPoints = fusionResult.dataPoints.filter(
+      dp => !dp.flags.isOutlier &&
+            typeof dp.concentrations?.[pollutant] === 'number'
+    );
+
+    if (validPoints.length === 0) {
+      return {
+        pollutant,
+        gridSize,
+        values: [],
+        bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 },
+        error: '无有效数据点'
+      };
+    }
+
+    // 计算边界
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minVal = Infinity, maxVal = -Infinity;
+
+    for (const dp of validPoints) {
+      const well = this.wellsRegistry.get(dp.wellId);
+      if (!well) continue;
+      minX = Math.min(minX, well.x);
+      maxX = Math.max(maxX, well.x);
+      minY = Math.min(minY, well.y);
+      maxY = Math.max(maxY, well.y);
+      minVal = Math.min(minVal, dp.concentrations[pollutant]);
+      maxVal = Math.max(maxVal, dp.concentrations[pollutant]);
+    }
+
+    // 扩展边界
+    const paddingX = (maxX - minX) * 0.1 || 100;
+    const paddingY = (maxY - minY) * 0.1 || 100;
+    minX -= paddingX; maxX += paddingX;
+    minY -= paddingY; maxY += paddingY;
+
+    const stepX = (maxX - minX) / (gridSize - 1);
+    const stepY = (maxY - minY) / (gridSize - 1);
+
+    // 生成网格
+    const gridValues = [];
+    const useNormalized = this.options.enableNormalization &&
+                          validPoints.every(dp => dp.normalizedConcentrations?.[pollutant] != null);
+
+    for (let j = 0; j < gridSize; j++) {
+      for (let i = 0; i < gridSize; i++) {
+        const x = minX + i * stepX;
+        const y = minY + j * stepY;
+
+        // IDW插值
+        let weightedSum = 0;
+        let weightSum = 0;
+
+        for (const dp of validPoints) {
+          const well = this.wellsRegistry.get(dp.wellId);
+          if (!well) continue;
+
+          const dx = x - well.x;
+          const dy = y - well.y;
+          const distance = Math.sqrt(dx * dx + dy * dy);
+
+          if (distance < 0.001) {
+            weightedSum = dp.concentrations[pollutant];
+            weightSum = 1;
+            break;
+          }
+
+          const weight = 1 / Math.pow(distance, this.options.powerParameter);
+          const value = useNormalized
+            ? dp.normalizedConcentrations[pollutant]
+            : dp.concentrations[pollutant];
+
+          weightedSum += weight * value;
+          weightSum += weight;
+        }
+
+        let value = weightSum > 0 ? weightedSum / weightSum : null;
+
+        // 反归一化
+        if (useNormalized && value != null) {
+          const ref = this.normalizationRefs[pollutant];
+          if (ref && ref.count >= 2) {
+            switch (this.options.normalizationMethod) {
+              case 'minmax':
+                const range = ref.max - ref.min;
+                value = range > 0 ? value * range + ref.min : ref.min;
+                break;
+              case 'zscore':
+                value = value * ref.std + ref.mean;
+                break;
+              case 'relative':
+                value = value * ref.mean;
+                break;
+            }
+          }
+        }
+
+        gridValues.push({
+          x, y,
+          value,
+          gridX: i,
+          gridY: j
+        });
+      }
+    }
+
+    return {
+      pollutant,
+      gridSize,
+      values: gridValues,
+      bounds: { minX, maxX, minY, maxY },
+      valueRange: { min: minVal, max: maxVal },
+      useNormalized,
+      wellCount: validPoints.length
+    };
   }
 }
 

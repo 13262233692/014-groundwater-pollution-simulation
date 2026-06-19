@@ -283,14 +283,18 @@ class PollutionSimulation:
         
     def initialize_simulation(self, initial_concentration: float = 0.0,
                               decay_rate: float = 0.0,
-                              time_step: float = 3600.0):
+                              time_step: float = 3600.0,
+                              use_adaptive_dt: bool = True,
+                              cfl_number: float = 0.5):
         """
         初始化污染物模拟
         
         参数:
             initial_concentration: 初始浓度
             decay_rate: 污染物衰减系数
-            time_step: 时间步长（秒）
+            time_step: 目标时间步长（秒）
+            use_adaptive_dt: 是否使用自适应时间步长
+            cfl_number: CFL数（稳定性安全系数）
         """
         # 确保渗流场已求解
         if self.darcy_solver.hydraulic_head is None:
@@ -303,13 +307,18 @@ class PollutionSimulation:
         # 设置对流扩散求解器
         self.advection_diffusion.set_initial_condition(initial_concentration)
         self.advection_diffusion.set_decay_rate(decay_rate)
-        self.advection_diffusion.dt = time_step
+        self.advection_diffusion.set_time_step_control(
+            target_dt=time_step,
+            cfl_number=cfl_number,
+            use_adaptive=use_adaptive_dt
+        )
         
         self.current_time = 0.0
         self.is_initialized = True
         self.monitoring_well_data = []
         
-        print(f"[模拟] 模拟初始化完成，时间步长: {time_step/3600:.1f} 小时")
+        print(f"[模拟] 模拟初始化完成，目标dt: {time_step/3600:.1f} 小时, "
+              f"CFL={cfl_number}, 自适应={'开' if use_adaptive_dt else '关'}")
         
     def _update_source_term(self):
         """
@@ -345,41 +354,73 @@ class PollutionSimulation:
         save_interval = save_interval_days * 86400
         self.total_simulation_time = total_time
         
-        num_steps = int(np.ceil(total_time / self.advection_diffusion.dt))
-        steps_per_save = int(np.ceil(save_interval / self.advection_diffusion.dt))
-        
-        print(f"[模拟] 开始模拟，总时间: {total_days} 天，共 {num_steps} 个时间步")
-        
         # 获取监测井
         wells = self.geology.get_monitoring_wells()
         
-        for step in range(num_steps):
+        # 初始化：保存初始状态
+        initial_well_data = {
+            "time": 0.0,
+            "time_seconds": 0.0,
+            "wells": [self.advection_diffusion.get_concentration_at_well(w) for w in wells]
+        }
+        self.monitoring_well_data.append(initial_well_data)
+        
+        next_save_time = save_interval
+        step_count = 0
+        max_concentration = 0.0
+        
+        print(f"[模拟] 开始模拟，总时间: {total_days} 天，保存间隔: {save_interval_days} 天")
+        print(f"[模拟] 自适应时间步长={'开' if self.advection_diffusion.use_adaptive_dt else '关'}, "
+              f"目标dt={self.advection_diffusion.target_dt/3600:.1f}h")
+        
+        target_time = total_time
+        
+        while self.current_time < target_time:
             # 更新源强
             active_sources = self._update_source_term()
             
             # 推进一个时间步
-            self.advection_diffusion.step_forward_euler()
+            actual_dt = self.advection_diffusion.step_forward_euler()
             self.current_time = self.advection_diffusion.current_time
+            step_count += 1
             
-            # 定期保存监测井数据
-            if step % steps_per_save == 0:
-                time_days = self.current_time / 86400
+            # 定期保存监测井数据（按固定时间间隔）
+            while self.current_time >= next_save_time and next_save_time <= total_time:
+                time_days = next_save_time / 86400
                 well_data = {
                     "time": time_days,
-                    "time_seconds": self.current_time,
+                    "time_seconds": next_save_time,
                     "wells": [self.advection_diffusion.get_concentration_at_well(w) for w in wells]
                 }
                 self.monitoring_well_data.append(well_data)
+                next_save_time += save_interval
                 
+                # 定期打印进度
                 max_conc = np.max(self.advection_diffusion.concentration)
+                max_concentration = max(max_concentration, max_conc)
+                progress = min(100.0, self.current_time / total_time * 100)
                 active_count = "有" if active_sources > 0 else "无"
-                print(f"[模拟进度] {step/num_steps*100:5.1f}% | "
+                print(f"[模拟进度] {progress:5.1f}% | "
                       f"时间: {time_days:6.1f} 天 | "
+                      f"步长: {actual_dt/3600:.2f}h | "
                       f"最大浓度: {max_conc:.6f} kg/m³ | "
                       f"源: {active_count}活动")
+        
+        # 保存最后一个时间点
+        if self.current_time >= total_time and self.monitoring_well_data[-1]["time_seconds"] < total_time:
+            time_days = total_time / 86400
+            well_data = {
+                "time": time_days,
+                "time_seconds": total_time,
+                "wells": [self.advection_diffusion.get_concentration_at_well(w) for w in wells]
+            }
+            self.monitoring_well_data.append(well_data)
                 
         self.simulation_completed = True
-        print(f"[模拟] 模拟完成！总时间: {self.current_time/86400:.1f} 天")
+        final_max = np.max(self.advection_diffusion.concentration)
+        print(f"[模拟] 模拟完成！共 {step_count} 步, 总时间: {self.current_time/86400:.1f} 天, "
+              f"最大浓度: {max(final_max, max_concentration):.6f} kg/m³")
+        print(f"[模拟] 自适应调整次数: {self.advection_diffusion.adaptive_dt_changes}")
         
         return self.get_simulation_summary()
         

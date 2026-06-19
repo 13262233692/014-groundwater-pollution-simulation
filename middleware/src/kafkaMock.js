@@ -88,7 +88,7 @@ class Producer {
         partition: 0,
         key: msg.key || uuidv4(),
         value: typeof msg.value === 'object' ? JSON.stringify(msg.value) : msg.value,
-        timestamp: Date.now(),
+        timestamp: msg.timestamp || Date.now(),
         headers: msg.headers || {}
       };
 
@@ -110,18 +110,29 @@ class Producer {
 /**
  * Consumer类 - 消费者
  * 负责订阅指定topic并接收消息
+ * 支持有序消费模式：按时间戳排序后再交付消息
  */
 class Consumer {
   constructor(config = {}) {
     this.config = {
       groupId: config.groupId || `consumer-group-${uuidv4()}`,
       clientId: config.clientId || `consumer-${uuidv4()}`,
+      // 是否启用有序消费（按消息时间戳排序）
+      enableOrderedConsumption: config.enableOrderedConsumption !== false,
+      // 乱序缓冲窗口（毫秒）- 等待迟到消息的时间
+      outOfOrderBufferMs: config.outOfOrderBufferMs || 100,
+      // 最大缓冲消息数
+      maxBufferedMessages: config.maxBufferedMessages || 1000,
       ...config
     };
     this.connected = false;
     this.subscribedTopics = [];
     this.messageHandlers = new Map(); // topic -> handler function
     this.eventListeners = new Map(); // topic -> wrapped listener
+    // 消息缓冲区（用于有序消费）
+    this.messageBuffers = new Map(); // topic -> [{message, receivedAt}]
+    // 刷新定时器
+    this.bufferTimers = new Map(); // topic -> timer
   }
 
   /**
@@ -220,8 +231,83 @@ class Consumer {
 
   /**
    * 内部方法：投递消息到处理函数
+   * 如果启用有序消费，则先进入缓冲区等待排序
    */
   _deliverMessage(topic, message, handler) {
+    if (this.config.enableOrderedConsumption) {
+      this._bufferMessage(topic, message, handler);
+    } else {
+      this._processMessage(topic, message, handler);
+    }
+  }
+
+  /**
+   * 将消息加入缓冲区，等待排序后批量交付
+   * @private
+   */
+  _bufferMessage(topic, message, handler) {
+    if (!this.messageBuffers.has(topic)) {
+      this.messageBuffers.set(topic, []);
+    }
+
+    const buffer = this.messageBuffers.get(topic);
+    buffer.push({
+      message,
+      receivedAt: Date.now()
+    });
+
+    // 超过最大缓冲数，立即刷新
+    if (buffer.length >= this.config.maxBufferedMessages) {
+      this._flushBuffer(topic, handler);
+      return;
+    }
+
+    // 设置/重置刷新定时器
+    if (this.bufferTimers.has(topic)) {
+      clearTimeout(this.bufferTimers.get(topic));
+    }
+
+    const timer = setTimeout(() => {
+      this._flushBuffer(topic, handler);
+    }, this.config.outOfOrderBufferMs);
+    
+    this.bufferTimers.set(topic, timer);
+  }
+
+  /**
+   * 刷新缓冲区：排序后批量交付消息
+   * @private
+   */
+  _flushBuffer(topic, handler) {
+    const buffer = this.messageBuffers.get(topic);
+    if (!buffer || buffer.length === 0) return;
+
+    // 按消息时间戳排序（升序）
+    buffer.sort((a, b) => a.message.timestamp - b.message.timestamp);
+
+    // 批量交付
+    const eachHandler = handler || this.messageHandlers.get(topic);
+    if (eachHandler) {
+      for (const item of buffer) {
+        this._processMessage(topic, item.message, eachHandler);
+      }
+    }
+
+    // 清空缓冲区
+    buffer.length = 0;
+
+    // 清除定时器
+    if (this.bufferTimers.has(topic)) {
+      clearTimeout(this.bufferTimers.get(topic));
+      this.bufferTimers.delete(topic);
+    }
+  }
+
+  /**
+   * 处理单条消息（解析+调用handler）
+   * @private
+   */
+  _processMessage(topic, message, handler) {
     try {
       const parsedMessage = {
         ...message,
